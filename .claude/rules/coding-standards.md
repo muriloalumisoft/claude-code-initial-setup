@@ -1,51 +1,49 @@
----
-paths:
-  - "backend/**/*.cs"
-  - "gateway/**/*.cs"
-  - "whatsapp/**/*.cs"
-  - "frontend/src/**/*.{ts,tsx}"
----
-
 # Padrões de código
 
-Regras de comentários e de escopo da alteração estão em "Regras importantes" do `CLAUDE.md`.
+Regras de comentários e de escopo da alteração estão em "Regras importantes" do `CLAUDE.md`. Ferramentas de formatação/lint, convenções de nomes e bibliotecas do projeto também ficam lá. Estas regras valem para qualquer linguagem.
 
-## Formatação
+## Formatação e lint
 
-- Backend: `.editorconfig` + `dotnet format`.
-- Frontend: `.editorconfig` + `.prettierrc.json` + ESLint (`npm run lint`).
-- Formatar antes de finalizar, só nos arquivos alterados; não introduzir padrões de formatação diferentes dos existentes.
+- Usar o formatador e o linter configurados no projeto (`.editorconfig`, configs na raiz, scripts no `CLAUDE.md`).
+- Formatar antes de finalizar, só nos arquivos alterados; não introduzir estilo diferente do existente.
+- Não desabilitar regra de lint para fazer o código passar; corrigir a causa. Se a exceção for legítima, restrita à linha e justificada.
 
-## C#
+## Tipagem
 
-- `async/await` para I/O, sufixo `Async`, `CancellationToken ct` como último parâmetro e repassado a EF Core/HTTP. Nunca `.Result` ou `.Wait()`.
-- Não usar `object`, casts ou outras formas de contornar a tipagem.
-- Nullable habilitado: não suprimir com `!` sem garantia real; preferir checagem ou `ArgumentNullException.ThrowIfNull`.
-- Construtor com injeção e campos `private readonly _camelCase`; seguir o estilo do arquivo (construtor primário só onde já é usado).
-- Entidades encapsuladas: setters `private`, criação por construtor/factory, mudança de estado por métodos com nome de negócio (`Aprovar()`, `Cancelar()`) validando invariantes; coleções expostas como `IReadOnlyCollection<T>`.
-- Leituras EF Core sem rastreamento quando não forem alteradas (`AsNoTracking`) e com projeção para DTO quando possível; evitar N+1.
-- `DateTime.UtcNow` para persistência; conversão de fuso só na apresentação.
-- Constantes/enums em vez de strings mágicas para status, perfis e códigos.
-- Nomes de domínio em português são aceitos onde o modelo já usa (`Ativo`, `Linha`, `Romaneio`); não misturar idiomas dentro do mesmo conceito.
+- Em linguagens tipadas (ou com type hints), tipar explicitamente fronteiras públicas e não contornar o sistema de tipos (`any`, `object`, `dynamic`, casts forçados, `# type: ignore`, `@ts-ignore`, `!` não nulo sem garantia).
+- Tratar ausência de valor explicitamente (null/None/undefined/Option) em vez de assumir que existe.
 
-## Testes (.NET)
+## Assincronismo e recursos
 
-- xUnit, nos projetos `*.Tests` espelhando a camada testada; nome `Metodo_Cenario_ResultadoEsperado`.
-- Toda regra de negócio nova ou bug corrigido ganha teste; para recurso tenant-scoped, incluir caso que prova que outro tenant não acessa.
+- I/O assíncrono de ponta a ponta onde a stack for assíncrona; nunca bloquear esperando uma operação assíncrona.
+- Propagar cancelamento/timeout para chamadas de banco e rede quando suportado.
+- Liberar recursos (arquivos, conexões, streams) com o mecanismo da linguagem (`using`, `with`, `defer`, `try/finally`).
 
-## TypeScript/React
+## Modelo de domínio
 
-- Componentes funcionais; extrair componentes/hooks quando houver reutilização.
-- Tipagem explícita, sem `any` e sem `@ts-ignore`; usar `unknown` + narrowing. `import type` para imports só de tipo.
-- Nomes: componentes `PascalCase.tsx`, hooks `useAlgo.ts`, services `recurso.service.ts`.
-- Estado de servidor em TanStack Query; estado global só em `contexts/` quando realmente compartilhado.
-- Formulários com react-hook-form + zod; o schema zod é a fonte do tipo do form (`z.infer`).
-- Estilos em CSS Modules (`Componente.module.css`); ícones de `lucide-react`; não adicionar frameworks de UI sem necessidade.
-- Telas novas responsivas.
-- Acessibilidade: elementos interativos são `button`/`a`, com `aria-label` quando só ícone; modais gerenciam foco (`useDialogFocus`).
-- Testes com Vitest + Testing Library ao lado do arquivo (`*.test.ts(x)`).
+- Estado alterado por operações com nome de negócio que validam invariantes, em vez de atribuição livre de campos.
+- Constantes/enums em vez de strings e números mágicos para status, perfis e códigos.
+- Datas persistidas em UTC; conversão de fuso só na apresentação. Código que depende de horário recebe o relógio por injeção, para ser testável.
+- Não misturar idiomas dentro do mesmo conceito; seguir a língua que o domínio já usa.
+
+## Nomes
+
+- Nomes descritivos e no vocabulário do domínio; evitar abreviações obscuras.
+- Seguir a convenção de nomes da linguagem e do projeto (arquivos, classes, funções, variáveis).
+
+## Testes
+
+- Toda regra de negócio nova ou bug corrigido ganha teste. Em recurso com dono/tenant, incluir caso que prova que outro dono/tenant não acessa.
+- Testes seguem o framework, a localização e a convenção de nomes já adotados no projeto (ver skill `test-engineering`).
+
+## Frontend
+
+- Componentes pequenos e focados; extrair componente/hook/função quando houver reutilização.
+- Formulários validados por schema, com o tipo do formulário derivado do schema quando a stack permitir.
+- Telas novas responsivas e acessíveis: elementos interativos semânticos (`button`, `a`), rótulo acessível quando só ícone, foco gerenciado em modais.
+- Não adicionar bibliotecas de UI novas sem necessidade.
 
 ## Geral
 
 - Funções pequenas e com um propósito; early return em vez de aninhamento profundo.
-- Não deixar código morto, `console.log`, `TODO` sem contexto ou código comentado.
+- Não deixar código morto, logs de depuração, `TODO` sem contexto ou código comentado.

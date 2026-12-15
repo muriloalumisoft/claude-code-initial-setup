@@ -1,47 +1,40 @@
----
-paths:
-  - "backend/**/*.cs"
-  - "gateway/**/*.cs"
-  - "whatsapp/**/*.cs"
----
-
 # Observabilidade
 
-Logs: Serilog (console, arquivo em `Logs/`, Application Insights). Startup passa por `StartupLogger`.
+Biblioteca de log, destinos (console, arquivo, APM, OpenTelemetry), métricas, tracing e trilhas de auditoria existentes estão no `CLAUDE.md`.
 
 ## Logging estruturado
 
-- Sempre message template com placeholders nomeados em PascalCase: `_logger.LogInformation("Pedido {OrderId} enviado ao ERP do tenant {TenantId}", orderId, tenantId)`.
-- Nunca interpolação (`$"..."`) ou concatenação na mensagem de log.
-- Objetos complexos com `{@Objeto}` apenas quando pequenos e sem dados sensíveis.
-- Injetar `ILogger<T>` da própria classe.
+- Logs estruturados com campos nomeados (message template ou chave/valor), nunca interpolando/concatenando valores na mensagem.
+  - Bom: `log.info("Pedido {OrderId} enviado para {Provider}", orderId, provider)` / `logger.info("order sent", order_id=..., provider=...)`.
+- Objetos complexos só quando pequenos e sem dados sensíveis.
+- Logger identificado pelo módulo/classe que loga.
 
 ## Níveis
 
 | Nível       | Quando                                                                       |
 | ----------- | ---------------------------------------------------------------------------- |
 | Debug       | Detalhe útil só em investigação local                                         |
-| Information | Marcos de negócio e de integração (pedido enviado, orçamento importado, evento publicado) |
+| Info        | Marcos de negócio e de integração (pedido criado, arquivo importado, evento publicado) |
 | Warning     | Situação anormal recuperável (retry, dado ignorado, config ausente com fallback) |
-| Error       | Operação falhou e precisa de atenção; sempre passar a exceção como 1º argumento |
+| Error       | Operação falhou e precisa de atenção; sempre anexar o erro/stack             |
 | Critical    | Serviço não consegue operar                                                   |
 
-- Não logar em Information dentro de loops de alto volume.
-- Não logar a mesma exceção em várias camadas: quem trata, loga; quem relança, não.
+- Não logar em Info dentro de loops de alto volume.
+- Não logar o mesmo erro em várias camadas: quem trata, loga; quem relança, não.
 
 ## Contexto obrigatório
 
-- Em operações tenant-scoped incluir `TenantId`; em integrações, o identificador externo (número do pedido ERP, id do orçamento CEM, `wamid` do WhatsApp).
-- Preservar `X-Correlation-Id` e propagá-lo em chamadas HTTP e mensagens RabbitMQ entre backend, gateway e whatsapp.
+- Incluir identificadores de contexto: usuário/tenant quando aplicável e, em integrações, o identificador externo da operação.
+- Preservar e propagar o correlation id/trace id em chamadas HTTP e mensagens entre serviços.
 - Ao publicar/consumir evento, logar tipo do evento e id da mensagem.
 
 ## O que nunca logar
 
-- Senhas, tokens JWT/refresh, API keys, `AppSecret`, connection strings, cookies, headers `Authorization`/`X-Api-Key`.
-- Documentos pessoais (CPF/CNPJ completos quando não necessários), telefones e conteúdo de mensagens do WhatsApp em nível acima de Debug.
-- Payloads completos de request/response — a auditoria de ERP já é feita por `ErpHttpAuditMiddleware`; não duplicar.
+- Senhas, tokens, API keys, secrets, connection strings, cookies, headers `Authorization`/`X-Api-Key`.
+- Dados pessoais (documentos, telefones, e-mails, conteúdo de mensagens) acima de Debug, salvo necessidade explícita.
+- Payloads completos de request/response — se houver auditoria dedicada, não duplicar.
 
 ## Auditoria
 
-- `AuditLogMiddleware` e `ErpHttpAuditMiddleware` são trilhas de auditoria: não desativar, não reduzir o que registram e não mudar a ordem no pipeline sem pedido explícito.
-- Mudanças de estado relevantes de orçamentos seguem o histórico existente (`QuoteHistoryInterceptor`); usar o mesmo mecanismo para novas entidades auditáveis em vez de criar outro.
+- Mecanismos de auditoria existentes não são desativados, reduzidos nem reordenados sem pedido explícito.
+- Novas entidades auditáveis usam o mecanismo existente em vez de criar outro.

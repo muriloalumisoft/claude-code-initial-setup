@@ -1,43 +1,31 @@
----
-paths:
-  - "**/Program.cs"
-  - "**/DependencyInjection.cs"
-  - "**/Configuration/**/*.cs"
-  - "**/appsettings*.json"
-  - "docker-compose*.yml"
-  - "deploy/**"
-  - ".azure-pipelines/**"
-  - "frontend/vite.config.ts"
-  - "frontend/.env*"
----
-
 # Configuração
 
-## Settings tipados
+Ambientes, onde ficam as configurações de cada um (variáveis de ambiente, cofre de secrets, secrets do CI) e o arquivo de dev (`.env.example`, `docker-compose.yml`, arquivo de settings local) estão descritos no `CLAUDE.md`.
 
-- Cada integração/feature tem uma classe em `Infrastructure/Configuration/<Nome>Settings.cs` com `public const string SectionName` e defaults seguros para dev.
-- Registrar com `services.Configure<T>(configuration.GetSection(T.SectionName))` no `DependencyInjection.cs` e consumir via `IOptions<T>` no construtor.
-- Não ler `IConfiguration["..."]` espalhado em services; `Program.cs` só lê o que é necessário para montar o pipeline.
-- Configuração obrigatória em produção deve ser validada no startup (`ValidateRequiredConfiguration`) — falhar cedo, não na primeira requisição.
+## Leitura de configuração
 
-## Arquivos e ambientes
+- Configuração é lida num ponto central e exposta como objeto tipado/estruturado por área (ex.: `PaymentsSettings`), não lida de variáveis de ambiente espalhadas pelo código.
+- Defaults seguros para desenvolvimento quando fizer sentido; nunca default para secret.
+- Configuração obrigatória é validada no startup — falhar cedo, com mensagem clara, não na primeira requisição.
 
-- HML/PRD recebem configuração pelas App Settings do Azure App Service.
-- Chaves aninhadas em variáveis de ambiente usam `__`: `Integration__CemDesktop__ApiUrl`, `Cors__AllowedOrigins`.
-- Ao adicionar configuração nova: default em código (se seguro), valor de dev no `docker-compose.yml`, e avisar no PR que HML/PRD precisam da App Setting.
-- Feature flags/comportamento por ambiente via configuração (`Swagger:Enabled`, `Database:AutoMigrate`), não via `if (env == "Production")` espalhado.
+## Ambientes
+
+- Ao adicionar configuração nova: default em código (se seguro), valor de exemplo no arquivo de dev do projeto (`.env.example` ou equivalente) e aviso no PR sobre quais ambientes precisam do valor.
+- Comportamento por ambiente via configuração/feature flag, não via `if (ambiente == "produção")` espalhado.
 
 ## Secrets
 
-- A proibição de expor secrets do `CLAUDE.md` vale também para testes, exemplos, comentários e defaults de settings (incluindo `AppSecret` da Meta e chave JWT).
-- Ao logar configuração, mascarar com `MaskSecret`/`DescribeConnectionString` como no `Program.cs`.
-- Valores de dev no `docker-compose.yml` são exclusivamente de dev; nunca reaproveitar em HML/PRD.
+- Nunca versionar secrets — vale também para testes, exemplos, comentários, fixtures e defaults.
+- Arquivos com secrets locais (`.env`, `*.local.*`) ficam no `.gitignore`; versionar só o exemplo sem valores reais.
+- Ao logar configuração, mascarar valores sensíveis.
+- Valores de dev são exclusivamente de dev; nunca reaproveitar em outros ambientes.
 
 ## Frontend
 
-- Variáveis só via `import.meta.env.VITE_*`; tudo com prefixo `VITE_` vai para o bundle público — nunca colocar segredo.
-- Proxy de dev (`VITE_DEV_API_PROXY`) e HTTPS (`VITE_DEV_HTTPS`) são só para desenvolvimento.
+- Toda variável injetada no bundle do frontend é pública — nunca colocar segredo nela.
+- Proxies e certificados de desenvolvimento são só para desenvolvimento.
 
-## Resiliência de clientes HTTP
+## Resiliência de integrações
 
-- Timeout, retry e circuit breaker de integrações externas vêm do settings (`TimeoutSeconds`, `RetryCount`, `CircuitBreaker*`) e são aplicados com Polly no `AddHttpClient`, seguindo `GetRetryPolicy`/`GetCircuitBreakerPolicy` existentes.
+- Timeout, retry (com backoff e só para operações idempotentes) e circuit breaker de integrações externas são configuráveis e aplicados de forma centralizada no cliente, seguindo o padrão já existente no projeto.
+- Nunca chamada externa sem timeout.

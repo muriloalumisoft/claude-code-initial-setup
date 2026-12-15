@@ -1,104 +1,111 @@
 ---
 name: performance-engineering
-description: Investiga e otimiza a performance do EGShop. Cobre EF Core e SQL, N+1 queries, alocação de memória, caching, async e concorrência, profiling, benchmarking e análise de gargalos.
-argument-hint: "[sintoma ou alvo, ex.: GET /api/quotes lento | importacao XLS consome muita memoria]"
+description: Investiga e otimiza performance em qualquer projeto. Cobre acesso a banco e consultas, N+1, memória e alocação, caching, assincronismo e concorrência, profiling, benchmarking, frontend e análise de gargalos.
+argument-hint: "[sintoma ou alvo, ex.: GET /api/orders lento | importação de CSV consome muita memória]"
 disable-model-invocation: true
 ---
 
-# Performance engineering — EGShop
+# Performance engineering
 
 Sintoma ou alvo informado: **$ARGUMENTS**
 
-Regra de ouro: **medir antes, otimizar depois e medir de novo**. Toda otimização precisa de um número de antes e de depois, obtido no mesmo cenário. Não otimize por intuição nem mude comportamento (resultado, ordenação, filtro de tenant, payload) para ganhar velocidade. As regras de `.claude/rules/` continuam valendo.
+Regra de ouro: **medir antes, otimizar depois e medir de novo**. Toda otimização precisa de um número de antes e de depois, obtido no mesmo cenário. Não otimize por intuição nem mude comportamento (resultado, ordenação, filtros de acesso, payload) para ganhar velocidade. As regras de `.claude/rules/` continuam valendo.
+
+## 0. Descobrir o contexto do projeto
+
+Leia o `CLAUDE.md` (stack, banco, infraestrutura, pontos quentes conhecidos, ferramentas de observabilidade) e identifique:
+
+- linguagem/runtime, framework, ORM/driver de banco e banco de dados;
+- onde estão logs, métricas e traces (APM, OpenTelemetry, logs estruturados);
+- quais ferramentas de profiling e benchmark já existem no projeto ou na máquina.
+
+**Não instale ferramentas, pacotes de benchmark ou agentes de APM sem pedir ao usuário.**
 
 ## 1. Definir o problema
 
-1. Transforme o sintoma em algo mensurável: qual endpoint, job ou tela, com qual volume (tenant grande, quantidade de itens no orçamento, tamanho do arquivo) e qual métrica (latência p50/p95, número de queries, memória, CPU, tempo total).
-2. Defina a meta antes de mexer (ex.: "listar orçamentos < 500 ms p95 com 5 mil orçamentos").
-3. Localize o caminho do código: controller → service → queries. Os pontos quentes conhecidos são `OrcamentoService` (listagem e detalhe), `OrcamentoItemService`, `ErpWebhookService`/`ErpIntegrationService` (lotes), importações `XlsImportService`/`MofImportService`/`MobiQuoteImportService`, `ConversationOrchestrator` e os interceptors `QuoteHistoryInterceptor`/`CustomerQuoteCopyInterceptor`, que rodam a cada `SaveChanges`.
+1. Transforme o sintoma em algo mensurável: qual endpoint, job ou tela, com qual volume de dados e qual métrica (latência p50/p95/p99, número de consultas, memória, CPU, throughput, tempo total).
+2. Defina a meta antes de mexer (ex.: "listar pedidos < 500 ms p95 com 50 mil registros").
+3. Localize o caminho do código: entrada → caso de uso → acesso a dados/integrações. Considere também código que roda implicitamente (hooks/interceptors/middlewares do ORM ou do framework).
 
 ## 2. Medir e achar o gargalo
 
 ### Onde olhar primeiro
 
-- **Logs Serilog**, enviados ao Application Insights pelo sink `Serilog.Sinks.ApplicationInsights`: tempo das requisições e das integrações em produção e HML. O SDK do Application Insights não está instalado, então não há rastreamento automático de dependências SQL/HTTP; adicioná-lo é decisão a combinar com o usuário.
-- **SQL gerado pelo EF Core em dev:** ative temporariamente, só em ambiente local, o nível `Microsoft.EntityFrameworkCore.Database.Command` = `Information` no `appsettings.Development.json` (não versionado) ou via variável de ambiente no `docker-compose`. Conte as queries por requisição e copie o SQL lento. Nunca versione essa mudança nem habilite `EnableSensitiveDataLogging` fora da máquina local.
-- **SQL Server:** rode a query capturada com `SET STATISTICS IO, TIME ON` e o plano de execução real. Procure scans em tabelas grandes, key lookups, estimativas muito erradas e conversões implícitas. Em Azure SQL, use o Query Store para regressões de plano.
+- **Telemetria existente:** traces e métricas do APM/OpenTelemetry e logs com duração mostram onde o tempo vai em ambientes reais.
+- **Consultas geradas:** ative temporariamente, só em ambiente local, o log de SQL/consultas do ORM ou driver. Conte as consultas por requisição e copie as lentas. Nunca versione essa mudança nem logue parâmetros sensíveis fora da máquina local.
+- **Banco de dados:** rode a consulta capturada com o plano de execução real (`EXPLAIN ANALYZE` ou equivalente) e estatísticas de I/O. Procure scans em tabelas grandes, lookups excessivos, estimativas muito erradas e conversões implícitas de tipo. Use as ferramentas de histórico de consultas do banco para regressões de plano.
 
-### Profiling (.NET)
+### Profiling
 
-- `dotnet-counters monitor -p <pid> --counters System.Runtime,Microsoft.AspNetCore.Hosting,Microsoft.EntityFrameworkCore` para CPU, GC, alocação, thread pool e queries por segundo.
-- `dotnet-trace collect -p <pid>` para CPU e caminho quente (abra no PerfView ou no Visual Studio).
-- `dotnet-gcdump collect -p <pid>` para alocação e retenção de memória.
-- Ferramentas de diagnóstico do Visual Studio (CPU Usage, .NET Object Allocation) quando o backend roda pelo VS em debug.
-- Essas ferramentas são globais do `dotnet tool`. Se não estiverem instaladas, peça antes de instalar.
+- Use o profiler de CPU e de memória da plataforma (amostragem de CPU, flame graphs, snapshots/dumps de heap, contadores de GC e de thread pool/event loop).
+- Faça profiling num cenário reproduzível, com volume realista e build de produção/release.
 
 ### Frontend
 
-- Aba Network (waterfall, requisições duplicadas, payloads grandes) e React DevTools Profiler (re-renders).
-- `npm run build` informa chunks acima de 500 kB; hoje não há `React.lazy` nas rotas do `App.tsx`.
-- Revise `staleTime` e `queryKey` do TanStack Query quando houver refetch excessivo.
+- Aba Network (waterfall, requisições duplicadas, payloads grandes, cache HTTP) e Performance/Lighthouse (Core Web Vitals).
+- Profiler do framework de UI para renders desnecessários.
+- Análise do bundle: chunks grandes, dependências pesadas, ausência de code splitting/lazy loading.
+- Revise a estratégia de cache de dados do cliente quando houver refetch excessivo.
 
-## 3. EF Core e SQL
+## 3. Banco de dados e acesso a dados
 
-O projeto usa EF Core 9 com SQL Server. Não há split query, compiled queries, `ExecuteUpdate`/`ExecuteDelete` nem `EnableRetryOnFailure` configurados, e todo filtro de tenant é explícito (`ForTenant()` ou `TenantId ==`).
-
-- **N+1:** acesso a navegação ou consulta dentro de `foreach`/`Select` em memória, ou uma chamada a repositório por item. Corrija com uma única query: projeção `Select` para DTO, `Include` do necessário ou um carregamento em lote (`Where(x => ids.Contains(x.Id))` e depois um dicionário em memória).
-- **Leitura:** use `AsNoTracking()` quando nada será alterado e projete só as colunas usadas em vez de carregar a entidade inteira com vários `Include`.
-- **Explosão cartesiana:** vários `Include` de coleções no mesmo nível (ex.: versão → perfis + componentes) multiplicam linhas. Avalie projeção ou `AsSplitQuery()` medindo os dois. Split query perde a consistência de snapshot entre as queries.
-- **Avaliação no cliente:** `ToList()`/`AsEnumerable()` antes de `Where`, `OrderBy`, `Skip/Take` ou `Count` traz a tabela inteira. Filtre, ordene e pagine no SQL. Use `AnyAsync` em vez de `CountAsync() > 0`.
-- **Paginação:** use `PagedResult<T>`/`CursorPagedResult<T>` com `pageSize` limitado no backend e `OrderBy` determinístico. Para listas grandes e profundas, prefira cursor a `Skip` alto.
-- **Escrita em lote:** acumule e chame `SaveChangesAsync` uma vez por lote, não por item. `ExecuteUpdateAsync`/`ExecuteDeleteAsync` ignoram interceptors, eventos de domínio, histórico de orçamento e o change tracker: só use quando nada disso se aplica e confirme com o usuário.
-- **Índices:** as configurações ficam em `Infrastructure/Data/Configurations` (`HasIndex`). Índice novo deve cobrir os filtros reais, quase sempre começando por `TenantId` e seguido pelas colunas de filtro e ordenação, e entra via migration (`dotnet ef migrations add`). Avalie o custo nas escritas e o tamanho da tabela em produção.
-- **Parâmetros:** evite construir SQL com strings. `Contains` com listas muito grandes gera muitos parâmetros; divida em lotes.
-- **Concorrência:** não troque a estratégia de concorrência otimista nem a de retry (`DbUpdateConcurrencyException` no `ErpWebhookService`) por desempenho sem um teste que prove o mesmo resultado.
+- **N+1:** consulta dentro de loop ou carregamento preguiçoso disparado por item. Corrija com uma única consulta: projeção, join/carregamento antecipado do necessário ou carregamento em lote (`WHERE id IN (...)` e depois um mapa em memória).
+- **Leitura:** selecione só as colunas usadas; desligue rastreamento de mudanças do ORM quando nada será alterado.
+- **Explosão cartesiana:** vários joins de coleções no mesmo nível multiplicam linhas. Avalie projeção ou consultas separadas, medindo os dois.
+- **Filtragem no cliente:** materializar a lista antes de filtrar, ordenar, paginar ou contar traz a tabela inteira. Filtre, ordene e pagine no banco. Use "existe" em vez de "contar > 0".
+- **Paginação:** tamanho de página limitado no backend e ordenação determinística. Para listas grandes e profundas, prefira paginação por cursor/keyset a offset alto.
+- **Escrita em lote:** agrupe e persista uma vez por lote, não por item. Operações em massa que ignoram hooks/eventos/auditoria do ORM só quando nada disso se aplica, e confirme com o usuário.
+- **Índices:** índice novo cobre os filtros e a ordenação reais (em sistemas multi-tenant, quase sempre começando pelo tenant) e entra via migration. Avalie o custo nas escritas e o tamanho da tabela em produção.
+- **Parâmetros:** nunca construir consulta concatenando strings. Listas `IN` muito grandes devem ser divididas em lotes.
+- **Concorrência:** não troque a estratégia de concorrência/locking ou de retry por desempenho sem um teste que prove o mesmo resultado.
 
 ## 4. Memória e alocação
 
-- Arquivos e importações grandes (XLS, MOF, XML do CEM, anexos do chat): processe em streaming (`Stream`, leitura por linha) em vez de carregar tudo em `byte[]`/`string`. Descarte `Stream`, `HttpResponseMessage` e `JsonDocument` com `using`.
-- Evite materializar listas intermediárias em cadeias LINQ grandes. Pré-dimensione `List<T>`/`Dictionary` quando o tamanho for conhecido. Use `StringBuilder` em concatenação dentro de loop.
-- `JsonSerializerOptions` e `HttpClient` são reutilizáveis: crie uma vez (estático ou DI), não a cada requisição.
-- Use `ArrayPool`, `Span<T>` e `stackalloc` só em caminho quente comprovado pelo profiler (KISS).
-- Para vazamentos, compare dois `gcdump` ao longo do tempo e procure retenção por singletons, caches sem limite e eventos não desinscritos.
+- Arquivos e importações grandes: processe em streaming (leitura incremental) em vez de carregar tudo em memória. Libere streams, respostas HTTP e handles.
+- Evite materializar coleções intermediárias em cadeias grandes; pré-dimensione coleções quando o tamanho for conhecido; use builders de string em concatenação dentro de loop.
+- Clientes HTTP, pools de conexão, serializadores configurados e regex compiladas são reutilizáveis: crie uma vez, não a cada requisição.
+- Micro-otimizações de baixo nível só em caminho quente comprovado pelo profiler (KISS).
+- Para vazamentos, compare snapshots de heap ao longo do tempo e procure retenção por singletons, caches sem limite e listeners não removidos.
 
 ## 5. Caching
 
-Hoje só existe `IMemoryCache` no rate limit de login (`MemoryRateLimitService`). Cache é decisão de arquitetura: proponha ao usuário antes de implementar.
+Cache é decisão de arquitetura: proponha ao usuário antes de implementar.
 
-- Candidatos: dados de referência raramente alterados e muito lidos (unidades, cores, linhas, grupos, configurações do tenant, catálogo de formas de pagamento).
-- A chave **sempre inclui o `TenantId`** (e o perfil, se a resposta variar). Vazar cache entre tenants é falha de segurança.
-- Defina expiração e invalidação explícita nas escritas. Com mais de uma instância no Azure App Service, `IMemoryCache` fica inconsistente entre instâncias: avalie `HybridCache` ou um cache distribuído, e só aceite memória local quando dado desatualizado por alguns minutos for tolerável.
-- Não faça cache de dados com regra de negócio sensível a tempo real (preço, status do pedido ou do orçamento, estoque) sem validar com o usuário.
-- No frontend, o cache é o TanStack Query: ajuste `staleTime` por tipo de dado e invalide as `queryKey` afetadas nas mutações.
+- Candidatos: dados de referência raramente alterados e muito lidos, resultados caros e estáveis.
+- A chave **inclui tudo que varia a resposta**: tenant, usuário/perfil, idioma, parâmetros. Vazar cache entre usuários ou tenants é falha de segurança.
+- Defina expiração e invalidação explícita nas escritas. Com várias instâncias, cache em memória local fica inconsistente entre elas: avalie cache distribuído ou híbrido, e só aceite cache local quando dado desatualizado por alguns minutos for tolerável.
+- Não faça cache de dados sensíveis a tempo real (preço, saldo, status, estoque) sem validar com o usuário.
+- Considere cache HTTP (`Cache-Control`, `ETag`) e CDN para respostas e assets públicos.
+- No frontend, ajuste o tempo de validade do cache de dados por tipo de dado e invalide o que as mutações afetam.
 
-## 6. Async e concorrência
+## 6. Assincronismo e concorrência
 
-- `async` de ponta a ponta com `CancellationToken` repassado ao EF Core e ao HTTP. Nunca use `.Result`, `.Wait()` ou `GetAwaiter().GetResult()`, que bloqueiam threads e esgotam o thread pool.
-- **`DbContext` não é thread-safe:** nunca rode duas queries ao mesmo tempo no mesmo contexto (`Task.WhenAll` sobre o mesmo `DbContext` lança exceção). Para paralelizar leituras independentes, crie um escopo ou contexto por tarefa (`IServiceScopeFactory`/`IDbContextFactory`) e meça se compensa.
-- Chamadas HTTP externas independentes podem rodar em paralelo com `Task.WhenAll`, limitadas por `SemaphoreSlim`/`Parallel.ForEachAsync` com `MaxDegreeOfParallelism` para não sobrecarregar ERP, CEM ou Meta.
-- Trabalho longo fora da requisição (lotes de integração, notificações) vai para mensageria ou background service, nunca `Task.Run` sem aguardar dentro do controller.
-- Use `lock` só para estado em memória curto. Em código async use `SemaphoreSlim`; para consistência entre instâncias, use o banco (concorrência otimista, constraint única), não lock em memória.
-- Sinais de thread pool starvation no `dotnet-counters`: fila crescente com CPU baixa. Procure chamadas síncronas bloqueantes.
+- Assíncrono de ponta a ponta onde a stack for assíncrona, com cancelamento/timeout propagado. Nunca bloqueie esperando operação assíncrona (esgota threads/event loop).
+- Não compartilhe objetos não thread-safe (sessões/contextos de ORM, conexões) entre tarefas concorrentes; use uma instância por tarefa e meça se compensa.
+- Chamadas externas independentes podem rodar em paralelo, com limite de concorrência para não sobrecarregar parceiros.
+- Trabalho longo fora da requisição vai para fila ou worker em segundo plano, nunca disparado e esquecido dentro do handler.
+- Locks em memória só para estado local curto; para consistência entre instâncias, use o banco (concorrência otimista, constraint única) ou lock distribuído.
+- Sinais de saturação: fila de trabalho crescendo com CPU baixa indica bloqueio síncrono ou pool esgotado.
 
 ## 7. Benchmarking
 
-- **Micro-benchmark** (função pura, serialização, parsing, cálculo de preço): BenchmarkDotNet num projeto de console separado e temporário, em Release, com `[MemoryDiagnoser]`. O pacote não está no repositório: peça antes de adicioná-lo e não versione o projeto sem combinar.
-- **Endpoint:** meça com o backend em Release, dados de volume realista e aquecimento, repetindo N requisições (k6, `bombardier` ou script PowerShell com `Measure-Command`). Compare p50 e p95, não uma execução isolada.
-- **Query:** compare `STATISTICS IO/TIME` e a contagem de queries antes e depois no mesmo banco e com os mesmos dados.
-- Registre o ambiente (máquina, Docker ou VS, banco local ou HML) junto com os números.
+- **Micro-benchmark** (função pura, serialização, parsing, cálculo): use a ferramenta de benchmark da linguagem, em build otimizado, com aquecimento e medição de alocação. Projeto/arquivo de benchmark novo não é versionado sem combinar.
+- **Endpoint:** meça com a aplicação em modo produção, dados de volume realista e aquecimento, repetindo N requisições com uma ferramenta de carga (k6, wrk, autocannon, bombardier, hey, Locust…). Compare p50 e p95, não uma execução isolada.
+- **Consulta:** compare plano e estatísticas de I/O/tempo e a contagem de consultas antes e depois, no mesmo banco e com os mesmos dados.
+- Registre o ambiente (máquina, container, banco local ou remoto, versão) junto com os números.
 
 ## 8. Implementar e validar
 
 1. Mude uma coisa por vez e meça depois de cada mudança.
-2. Garanta que o comportamento não mudou: rode os testes da área (veja a skill `test-engineering`). Mudança de query que altera filtro, ordenação ou tenant precisa de teste, de preferência no SQL Server (LocalDB), porque o InMemory não reproduz tradução de LINQ nem planos de execução.
-3. Prefira a otimização mais simples que atinge a meta (KISS). Cache, paralelismo e SQL manual vêm depois de query correta, índice e projeção.
-4. Mudanças em banco (índice, coluna) exigem migration e avaliação de impacto nos consumidores (ERP, CEM, gateway/whatsapp), como o CLAUDE.md pede.
+2. Garanta que o comportamento não mudou: rode os testes da área (veja a skill `test-engineering`). Mudança de consulta que altera filtro, ordenação ou escopo de acesso precisa de teste, de preferência contra o banco real.
+3. Prefira a otimização mais simples que atinge a meta (KISS). Cache, paralelismo e SQL manual vêm depois de consulta correta, índice e projeção.
+4. Mudanças em banco (índice, coluna) exigem migration e avaliação de impacto nos consumidores, como o `CLAUDE.md` pede.
 
 ## 9. Entrega
 
 Resuma para o usuário:
-- o gargalo encontrado e a evidência (trace, SQL, contagem de queries, plano);
+- o gargalo encontrado e a evidência (trace, profile, SQL, contagem de consultas, plano);
 - as mudanças feitas;
 - a tabela antes × depois com a métrica e o ambiente;
 - os testes executados;
-- os riscos e o que ficou como recomendação não implementada (ex.: cache distribuído, índice em tabela grande de produção).
+- os riscos e o que ficou como recomendação não implementada.

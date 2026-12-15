@@ -1,48 +1,41 @@
----
-paths:
-  - "backend/**/*.cs"
-  - "gateway/**/*.cs"
-  - "whatsapp/**/*.cs"
-  - "frontend/src/**/*.{ts,tsx}"
----
-
 # Segurança
 
-Base: "Multi-tenancy na prática" e "Autenticação e integrações" do `CLAUDE.md`. Aqui só o que complementa.
+Base: seções "Autenticação e autorização" e "Multi-tenancy" (se existir) do `CLAUDE.md`, que descrevem perfis, permissões, middlewares e helpers de identidade do projeto. Aqui só o que vale para qualquer stack.
 
-## Isolamento de tenant (prioridade máxima)
+## Isolamento de dados (prioridade máxima)
 
-- `TenantId` nunca vem do body, query string ou header enviado pelo cliente.
-- Buscar por id sempre com `TenantId` junto (`Where(x => x.Id == id && x.TenantId == tenantId)`); buscar só por id e checar depois é aceitável apenas se o retorno para outro tenant for 404.
-- Ao criar entidade tenant-scoped, atribuir `TenantId` do contexto no service.
-- Jobs, consumidores de fila e integrações sem `HttpContext` devem receber/derivar o tenant de forma confiável (mensagem assinada pelo próprio sistema ou cadastro da API key), nunca de dado do parceiro sem validação.
+- Identificadores de acesso (tenant, usuário, cliente) nunca vêm do corpo, query string ou header enviado pelo cliente — vêm da identidade autenticada.
+- Buscar recurso por id sempre junto do dono/tenant (`id = ? AND tenant_id = ?`); buscar só por id e checar depois é aceitável apenas se o retorno para quem não é dono for 404.
+- Ao criar recurso com dono/tenant, atribuir a partir da identidade autenticada no servidor.
+- Jobs, consumidores de fila e integrações recebem/derivam identidade de forma confiável (mensagem gerada pelo próprio sistema, cadastro da API key), nunca de dado de terceiro sem validação.
 
 ## Autenticação e autorização
 
-- Todo controller declara autorização na classe: `[Authorize]`, `[Authorize(Policy = ...)]`, `[ApiKeyAuth(...)]` ou `[AllowAnonymous]` explícito e justificado.
-- Checagem de perfil no backend, nunca só escondendo botão no frontend.
-- No portal, o `customerId` vem do token; cliente nunca acessa dados de outro cliente do mesmo tenant.
-- Respeitar `SellerLinkMiddleware` e `DefaultResellerReadOnlyMiddleware` (cliente da revenda padrão é somente leitura); rota nova de escrita do portal precisa ser coberta por eles.
-- API keys de ERP/CEM comparadas em tempo constante.
-- Token JWT na query (`access_token`) é aceito só em `/hubs`.
-- Webhooks da Meta validam assinatura (`X-Hub-Signature-256`/`signed_request`) antes de processar.
+- Todo endpoint declara autorização explicitamente; acesso anônimo é explícito e justificado.
+- Checagem de permissão no backend, nunca só escondendo ação no frontend.
+- Comparação de secrets/API keys/assinaturas em tempo constante.
+- Token em query string só onde o protocolo exige (ex.: handshake de WebSocket).
+- Webhooks de terceiros validam assinatura antes de processar.
+- Validação de token (assinatura, expiração, issuer, audience) nunca desligada.
 
 ## Entrada e dados
 
-- Validar todo input com FluentValidation; limitar tamanho de strings, listas e `pageSize`.
-- EF Core com LINQ/parâmetros; `FromSqlRaw`/`ExecuteSqlRaw` com interpolação de input é proibido (usar `FromSqlInterpolated` ou parâmetros).
-- Upload: validar extensão, content-type e tamanho; nome de blob gerado pelo servidor e prefixado pelo tenant; nunca usar caminho vindo do cliente.
-- Não expor entidades, ids internos de outros tenants, hashes ou campos sensíveis em DTOs.
-- Senhas só via `IPasswordHasher<T>`; nunca logar ou retornar.
+- Validar todo input; limitar tamanho de strings, listas, arquivos e páginas.
+- Consultas sempre parametrizadas (ORM/query builder/prepared statements); proibido montar SQL/consulta concatenando input.
+- Nunca desserializar tipos arbitrários nem executar/avaliar conteúdo vindo do usuário (`eval`, templates não confiáveis, comandos de shell montados com input).
+- Upload: validar extensão, tipo e tamanho; nome/caminho gerado pelo servidor; nunca usar caminho vindo do cliente (path traversal).
+- Não expor modelos internos, hashes, ids de outros donos ou campos sensíveis nas respostas (mass assignment e excesso de dados).
+- Senhas só com algoritmo de hash próprio para senha (Argon2, bcrypt, scrypt, PBKDF2); nunca logar ou retornar.
 
 ## Frontend
 
-- Nada sensível em `VITE_*` ou no bundle.
-- Não usar `dangerouslySetInnerHTML` com conteúdo vindo da API/usuário (mensagens do WhatsApp, observações de pedido) sem sanitização.
+- Nada sensível em variáveis ou arquivos que vão para o bundle.
+- Não renderizar HTML bruto vindo da API/usuário sem sanitização.
 - Redirecionamentos com URL vinda de query string só para destinos internos.
-- Ocultar ações no UI é UX, não segurança — o backend precisa negar.
+- Ocultar ações na UI é UX, não segurança — o backend precisa negar.
 
-## Infraestrutura
+## Infraestrutura e dependências
 
-- Não desabilitar validação de certificado, CORS aberto (`AllowAnyOrigin` com credenciais) ou `ValidateLifetime`/`ValidateIssuer` do JWT.
-- `DebugController` e Swagger não podem expor dados em produção (Swagger controlado por `Swagger:Enabled`).
+- Não desabilitar validação de certificado nem abrir CORS para qualquer origem com credenciais.
+- Endpoints de debug, documentação interativa e métricas não expõem dados em produção.
+- Não adicionar dependência com vulnerabilidade conhecida; atualizar quando a correção for simples e compatível.
